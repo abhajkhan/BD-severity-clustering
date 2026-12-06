@@ -98,6 +98,8 @@ def replay(raw_path):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), warnings.catch_warnings():
             warnings.simplefilter("ignore")
             for cell_number, cell in enumerate(notebook["cells"], 1):
+                if cell_number not in {2, 5, 7, 8, 9, 10, 19, 21, 22, 24, 26, 33}:
+                    continue
                 if cell.get("cell_type") != "code":
                     continue
                 source = "".join(cell["source"])
@@ -124,18 +126,20 @@ def replay(raw_path):
                                   for kw in dedup[0].keywords if kw.arg is not None}
                         kwargs.pop("inplace", None)
                         before = env["df_subset"].copy(deep=True)
+                        if before.shape != (367, 87):
+                            raise RuntimeError("Unexpected pre-deduplication dimensions")
                         return before, captured, env["standardize_education"], env["antipsychotic_map"], kwargs
                     # Notebook-only display/plot expressions are unnecessary.
                     if isinstance(stmt, ast.Expr):
                         if not any(isinstance(n.func, ast.Attribute) and
-                                   (n.func.attr in {"drop", "rename", "replace", "fillna", "reset_index", "sort_values", "update", "insert", "pop"}
+                                   (n.func.attr in {"drop", "rename", "replace", "fillna", "reset_index", "sort_values", "update", "insert", "pop", "extend", "remove"}
                                     or any(k.arg == "inplace" for k in n.keywords))
                                    for n in calls):
                             continue
                     try:
                         exec(compile(ast.Module(body=[stmt], type_ignores=[]), "<preprocessing>", "exec"), env)
-                    except Exception:
-                        raise RuntimeError(f"Replay failed in preprocessing cell {cell_number}; inspect locally") from None
+                    except Exception as exc:
+                        raise RuntimeError(f"Replay failed in preprocessing cell {cell_number}: {type(exc).__name__} (details suppressed)") from None
     finally:
         active = False
         sys.dont_write_bytecode = old_bytecode
@@ -196,8 +200,11 @@ def preprocessing_audit(before, captured, original_education, mapping, kwargs):
 def demographics(df):
     print("DEMOGRAPHICS: original deduplicated records", len(df))
     # Fixed allowlist; never print arbitrary source categories.
-    numeric = ("age", "age_at_onset", "age_of_onset", "duration_of_illness",
-               "illness_duration", "number_of_episodes", "no_of_episodes")
+    numeric = ("age", "age_onset", "total_number_of_episodes",
+               "total_duration_of_illness_in_months", "total_duration_of_all_episodes_in_months",
+               "total_number_of_manic_episodes", "total_number_of_hypomanic_episodes",
+               "total_number_of_mixed_episodes", "total_number_of_depressive_episodes",
+               "number_of_ip_care_recieved")
     categorical = {
         "gender": ("Male", "Female", "Other"),
         "sex": ("Male", "Female", "Other"),
@@ -207,7 +214,10 @@ def demographics(df):
         "employment_status": ("Employed", "Unemployed", "Student", "Retired"),
         "occupation": ("Employed", "Unemployed", "Student", "Retired"),
         "hospitalized": ("Yes", "No"),
-        "suicide_attempt": ("Yes", "No"),
+        "suicidal_attempt": ("Yes", "No"),
+        "social_dysfunction": ("Yes", "No"),
+        "relationship_dysfunction": ("Yes", "No"),
+        "occupational_dysfunction": ("Yes", "No"),
     }
     for col in numeric:
         if col not in df: continue
@@ -284,6 +294,7 @@ def main():
     p.add_argument("--raw", type=Path, required=True, help="Original local raw dataset")
     p.add_argument("--processed", type=Path, default=ROOT / "notebooks" / "Bipolar_preprocessed.csv",
                    help="Original exported 342 x 168 CSV, not a corrected export")
+    p.add_argument("--preprocessing-only", action="store_true", help="Skip clustering and package freeze")
     args = p.parse_args()
     failures = 0
     try:
@@ -292,6 +303,8 @@ def main():
         failures += 1
         # Only explicitly authored errors are safe to display; no traceback.
         print("Preprocessing audit unavailable:", str(exc) if type(exc) is RuntimeError else type(exc).__name__)
+    if args.preprocessing_only:
+        return int(bool(failures))
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
